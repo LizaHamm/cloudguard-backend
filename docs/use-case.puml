@@ -1,0 +1,34 @@
+@startuml
+left to right direction
+actor Administrateur as A
+actor Technicien as T
+actor Superviseur as S
+rectangle CloudGuard {
+ usecase "Se connecter" as L
+ usecase "Consulter / filtrer" as V
+ usecase "Créer incident" as C
+ usecase "Affecter technicien" as F
+ usecase "Modifier priorité" as P
+ usecase "Modifier statut" as U
+ usecase "Consulter historique" as H
+ usecase "Consulter indicateurs" as K
+}
+A --> L
+A --> V
+A --> C
+A --> F
+A --> P
+A --> U
+A --> H
+A --> K
+T --> L
+T --> V
+T --> C
+T --> U
+T --> H
+S --> L
+S --> V
+S --> H
+S --> K
+note bottom of T : Consultation limitée à ses incidents\ncréés ou affectés ; modification du\nstatut uniquement si affecté.
+@enduml

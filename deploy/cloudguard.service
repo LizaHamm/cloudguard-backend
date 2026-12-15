@@ -1,0 +1,21 @@
+[Unit]
+Description=CloudGuard FastAPI
+After=network.target postgresql.service
+Requires=postgresql.service
+
+[Service]
+Type=simple
+User=cloudguard
+Group=cloudguard
+WorkingDirectory=/opt/cloudguard/cloudguard-backend
+EnvironmentFile=/etc/cloudguard/backend.env
+ExecStart=/opt/cloudguard/cloudguard-backend/.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
+Restart=on-failure
+RestartSec=4
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
