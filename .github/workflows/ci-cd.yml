@@ -1,0 +1,126 @@
+name: CloudGuard Backend CI-CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/lizahamm/cloudguard-backend
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      APP_PHASE: "2"
+      JWT_SECRET: ci-test-only-key-123456789012345678901234567890123456789012345678
+      DATABASE_URL: postgresql://cloudguard_app:ci_app@127.0.0.1:5432/cloudguard
+      DEMO_ADMIN_PASSWORD: CiAdminTest1234
+      DEMO_TECH_PASSWORD: CiTechTest1234
+      DEMO_SUP_PASSWORD: CiSupervisorTest1234
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Unit and contract tests
+        run: python -m unittest tests.test_unit tests.test_contract -v
+
+      - name: Initialize test database
+        run: |
+          command -v psql || (sudo apt-get update && sudo apt-get install -y postgresql-client)
+
+          PGPASSWORD=ci_postgres psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE ROLE cloudguard_owner LOGIN PASSWORD 'ci_owner';
+          CREATE ROLE cloudguard_app LOGIN PASSWORD 'ci_app';
+          CREATE DATABASE cloudguard OWNER cloudguard_owner;
+          REVOKE CONNECT ON DATABASE cloudguard FROM PUBLIC;
+          GRANT CONNECT ON DATABASE cloudguard TO cloudguard_owner, cloudguard_app;
+          SQL
+
+          for file in database/0[1-5]_*.sql; do
+            PGPASSWORD=ci_owner psql -h 127.0.0.1 -U cloudguard_owner -d cloudguard -v ON_ERROR_STOP=1 -f "$file"
+          done
+
+          DATABASE_URL=postgresql://cloudguard_owner:ci_owner@127.0.0.1:5432/cloudguard python -m database.seed
+
+      - name: Integration tests
+        run: |
+          python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 > api.log 2>&1 &
+          PID=$!
+          trap 'kill "$PID" 2>/dev/null || true' EXIT
+
+          for i in {1..30}; do
+            curl -fsS http://127.0.0.1:8000/health && break
+            sleep 2
+          done
+
+          RUN_INTEGRATION=1 python -m unittest tests.test_api -v
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Compile Python
+        run: python -m compileall -q app database
+
+  docker_image:
+    needs: build
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Login to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Build Docker image
+        run: |
+          docker build -t "$IMAGE:latest" -t "$IMAGE:$GITHUB_SHA" .
+
+      - name: Push Docker image
+        run: |
+          docker push "$IMAGE:latest"
+          docker push "$IMAGE:$GITHUB_SHA"
