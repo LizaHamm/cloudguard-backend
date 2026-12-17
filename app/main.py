@@ -68,7 +68,7 @@ def health():
             conn.execute("SELECT 1")
     except Exception:
         raise HTTPException(503, "Base de données indisponible")
-    return {"status":"ok", "version":f"TP{PHASE}", "phase":PHASE, "database":"ok"}
+    return {"status":"ok", "version":f"TP{PHASE}", "phase":PHASE, "database":"ok", "deployment": "CI-CD"}
 
 @app.post("/api/auth/login")
 def login(body: Login):
