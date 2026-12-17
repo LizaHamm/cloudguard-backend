@@ -48,5 +48,15 @@ class IntegrationTests(unittest.TestCase):
         after=httpx.get(BASE+"/api/stats",headers=s).json()
         self.assertEqual(after["by_status"]["RESOLVED"],before["by_status"]["RESOLVED"]+1)
         self.assertNotIn(i,[x["id"] for x in after["critical_unresolved"]])
+    def test_donnees_de_demonstration(self):
+        s=self.login("supervisor@cloudguard.test","DEMO_SUP_PASSWORD")
+        if httpx.get(BASE+"/health").json()["phase"]==1:
+            return
+        stats=httpx.get(BASE+"/api/stats",headers=s).json()
+        self.assertGreaterEqual(stats["total"],10)
+        self.assertEqual(sum(stats["by_status"].values()),stats["total"])
+        self.assertEqual(sum(stats["by_priority"].values()),stats["total"])
+        self.assertEqual(sum(x["total"] for x in stats["by_service"]),stats["total"])
+        self.assertGreater(float(stats["mean_resolution_hours"]),1)
 if __name__=="__main__":
     unittest.main()
