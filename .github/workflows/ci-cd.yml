@@ -133,7 +133,6 @@ jobs:
 
     permissions:
       contents: read
-      packages: read
 
     steps:
       - name: Connect to Tailscale
@@ -141,11 +140,10 @@ jobs:
         with:
           authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
 
-      - name: Deploy on Google Cloud
+      - name: Deploy on Kubernetes K3s
         env:
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
           SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           umask 077
 
@@ -157,7 +155,7 @@ jobs:
 
           trap 'rm -f "$KEY" "$HOSTS"' EXIT
 
-          printf '%s\n' "$GHCR_TOKEN" | ssh \
+          ssh -T -n \
             -i "$KEY" \
             -o IdentitiesOnly=yes \
             -o BatchMode=yes \
@@ -165,4 +163,4 @@ jobs:
             -o UserKnownHostsFile="$HOSTS" \
             -o ConnectTimeout=20 \
             cloudguard-ci@100.118.219.4 \
-            "deploy $GITHUB_SHA $GITHUB_ACTOR"
+            "deploy-k3s $GITHUB_SHA $GITHUB_ACTOR"
