@@ -129,6 +129,17 @@ jobs:
           mkdir -p odc-input odc-reports
           cp requirements.lock odc-input/requirements.txt
 
+      - name: Verify NVD API key
+        env:
+          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+        run: |
+          if [ -n "$NVD_API_KEY" ]; then
+            echo "NVD_API_KEY is configured"
+          else
+            echo "NVD_API_KEY is missing"
+            exit 1
+          fi
+
       - name: Run OWASP Dependency-Check
         env:
           NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
