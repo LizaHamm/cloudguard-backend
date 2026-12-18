@@ -1,4 +1,121 @@
 
+name: CloudGuard Backend CI-CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/lizahamm/cloudguard-backend
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    env:
+      APP_PHASE: "2"
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+
+      - name: Generate temporary test credentials
+        shell: bash
+        run: |
+          for var in POSTGRES_PASSWORD DB_OWNER_PASSWORD DB_APP_PASSWORD JWT_SECRET DEMO_ADMIN_PASSWORD DEMO_TECH_PASSWORD DEMO_SUP_PASSWORD; do
+            value="Aa1$(openssl rand -hex 32)"
+            echo "::add-mask::$value"
+            echo "$var=$value" >> "$GITHUB_ENV"
+          done
+
+      - name: Configure test database URLs
+        run: |
+          echo "DATABASE_URL=postgresql://cloudguard_app:${DB_APP_PASSWORD}@127.0.0.1:5432/cloudguard" >> "$GITHUB_ENV"
+
+      - name: Start temporary PostgreSQL
+        run: |
+          docker run -d \
+            --name cloudguard-test-db \
+            -e POSTGRES_USER=postgres \
+            -e POSTGRES_PASSWORD \
+            -e POSTGRES_DB=postgres \
+            -p 127.0.0.1:5432:5432 \
+            postgres:17
+
+          for i in {1..30}; do
+            if docker exec cloudguard-test-db pg_isready -U postgres -h 127.0.0.1; then
+              exit 0
+            fi
+            sleep 2
+          done
+
+          docker logs cloudguard-test-db
+          exit 1
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --only-binary=:all: --require-hashes -r requirements.lock
+
+      - name: Unit and contract tests
+        run: python -m unittest tests.test_unit tests.test_contract -v
+
+      - name: Initialize test database
+        run: |
+          command -v psql || (sudo apt-get update && sudo apt-get install -y postgresql-client)
+
+          PGPASSWORD="$POSTGRES_PASSWORD" psql \
+            -h 127.0.0.1 \
+            -U postgres \
+            -d postgres \
+            -v ON_ERROR_STOP=1 \
+            -v owner_password="$DB_OWNER_PASSWORD" \
+            -v app_password="$DB_APP_PASSWORD" <<'SQL'
+          CREATE ROLE cloudguard_owner LOGIN PASSWORD :'owner_password';
+          CREATE ROLE cloudguard_app LOGIN PASSWORD :'app_password';
+          CREATE DATABASE cloudguard OWNER cloudguard_owner;
+          REVOKE CONNECT ON DATABASE cloudguard FROM PUBLIC;
+          GRANT CONNECT ON DATABASE cloudguard TO cloudguard_owner, cloudguard_app;
+          SQL
+
+          for file in database/0[1-5]_*.sql; do
+            PGPASSWORD="$DB_OWNER_PASSWORD" psql \
+              -h 127.0.0.1 \
+              -U cloudguard_owner \
+              -d cloudguard \
+              -v ON_ERROR_STOP=1 \
+              -f "$file"
+          done
+
+          DATABASE_URL="postgresql://cloudguard_owner:${DB_OWNER_PASSWORD}@127.0.0.1:5432/cloudguard" python -m database.seed
+
+      - name: Integration tests
+        run: |
+          python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 > api.log 2>&1 &
+          PID=$!
+          trap 'kill "$PID" 2>/dev/null || true' EXIT
+
+          for i in {1..30}; do
+            curl -fsS http://127.0.0.1:8000/health && break
+            sleep 2
+          done
+
+          curl -fsS http://127.0.0.1:8000/health
+
+          RUN_INTEGRATION=1 python -m unittest tests.test_api -v
+
+      - name: Cleanup test database
+        if: always()
+        run: docker rm -f cloudguard-test-db || true
+
   dependency_check:
     name: OWASP Dependency-Check
     runs-on: ubuntu-latest
@@ -50,3 +167,84 @@
           path: odc-reports/
           if-no-files-found: warn
           retention-days: 30
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+
+      - name: Compile Python
+        run: python -m compileall -q app database
+
+  docker_image:
+    needs: build
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Login to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Build Docker image
+        run: |
+          docker build -t "$IMAGE:latest" -t "$IMAGE:$GITHUB_SHA" .
+
+      - name: Push Docker image
+        run: |
+          docker push "$IMAGE:latest"
+          docker push "$IMAGE:$GITHUB_SHA"
+
+  deploy:
+    needs: docker_image
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    timeout-minutes: 10
+
+    permissions:
+      contents: read
+
+    steps:
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
+
+      - name: Deploy on Kubernetes K3s
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          umask 077
+
+          KEY="$RUNNER_TEMP/cloudguard_key"
+          HOSTS="$RUNNER_TEMP/cloudguard_known_hosts"
+
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$KEY"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$HOSTS"
+
+          trap 'rm -f "$KEY" "$HOSTS"' EXIT
+
+          ssh -T -n \
+            -i "$KEY" \
+            -o IdentitiesOnly=yes \
+            -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$HOSTS" \
+            -o ConnectTimeout=20 \
+            cloudguard-ci@100.118.219.4 \
+            "deploy-k3s $GITHUB_SHA $GITHUB_ACTOR"
