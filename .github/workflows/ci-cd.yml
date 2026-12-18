@@ -1,4 +1,5 @@
-﻿name: CloudGuard Backend CI-CD
+
+name: CloudGuard Backend CI-CD
 
 on:
   push:
@@ -12,7 +13,6 @@ permissions:
 
 env:
   IMAGE: ghcr.io/lizahamm/cloudguard-backend
-
 
 jobs:
   test:
@@ -116,6 +116,39 @@ jobs:
         if: always()
         run: docker rm -f cloudguard-test-db || true
 
+  dependency_check:
+    name: OWASP Dependency-Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Prepare locked dependencies for scan
+        run: |
+          mkdir -p odc-input odc-reports
+          cp requirements.lock odc-input/requirements.txt
+
+      - name: Run OWASP Dependency-Check
+        run: |
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE/odc-input:/src:ro" \
+            -v "$GITHUB_WORKSPACE/odc-reports:/report" \
+            owasp/dependency-check:13.1.0 \
+            --project "CloudGuard Backend" \
+            --scan /src \
+            --format ALL \
+            --out /report \
+            --enableExperimental
+
+      - name: Upload OWASP reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: OWASP-Dependency-Check-Backend
+          path: odc-reports/
+          if-no-files-found: warn
+          retention-days: 30
 
   build:
     needs: test
@@ -157,7 +190,7 @@ jobs:
         run: |
           docker push "$IMAGE:latest"
           docker push "$IMAGE:$GITHUB_SHA"
-    
+
   deploy:
     needs: docker_image
     runs-on: ubuntu-latest
