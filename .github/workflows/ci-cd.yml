@@ -1,3 +1,4 @@
+
 name: CloudGuard Backend CI-CD
 
 on:
@@ -125,10 +126,9 @@ jobs:
 
       - name: Prepare locked dependencies for scan
         run: |
+          umask 077
           mkdir -p odc-input odc-reports odc-data
           cp requirements.lock odc-input/requirements.txt
-          # l'utilisateur du conteneur n'est pas celui du runner
-          chmod -R a+rwX odc-reports odc-data
 
       - name: Verify NVD API key
         env:
@@ -147,18 +147,43 @@ jobs:
 
       - name: Restore ODC database cache
         id: odc-cache
-        uses: actions/cache/restore@v4 # à épingler sur un SHA comme les autres actions
+        uses: actions/cache/restore@v4
         with:
           path: odc-data
-          key: odc-data-${{ steps.date.outputs.date }}
+          key: odc-13.1.0-${{ runner.os }}-${{ steps.date.outputs.date }}
           restore-keys: |
-            odc-data-
+            odc-13.1.0-${{ runner.os }}-
 
-      - name: Run OWASP Dependency-Check
+      - name: Secure OWASP directory permissions
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" odc-input odc-reports odc-data
+          chmod -R u+rwX,go-rwx odc-input odc-reports odc-data
+
+      - name: Update OWASP vulnerability database
         env:
           NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
         run: |
           docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            -v "$GITHUB_WORKSPACE/odc-data:/usr/share/dependency-check/data" \
+            owasp/dependency-check:13.1.0 \
+            --updateonly \
+            --data /usr/share/dependency-check/data \
+            --nvdApiKey "$NVD_API_KEY" \
+            --nvdApiDelay 6000 \
+            --nvdMaxRetryCount 20
+
+      - name: Save ODC database cache
+        if: success() && steps.odc-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: odc-data
+          key: odc-13.1.0-${{ runner.os }}-${{ steps.date.outputs.date }}
+
+      - name: Run OWASP Dependency-Check
+        run: |
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
             -v "$GITHUB_WORKSPACE/odc-input:/src:ro" \
             -v "$GITHUB_WORKSPACE/odc-reports:/report" \
             -v "$GITHUB_WORKSPACE/odc-data:/usr/share/dependency-check/data" \
@@ -166,20 +191,12 @@ jobs:
             --project "CloudGuard Backend" \
             --scan /src \
             --format ALL \
+            --failOnCVSS 7 \
             --out /report \
             --data /usr/share/dependency-check/data \
-            --nvdApiKey "$NVD_API_KEY" \
-            --nvdApiDelay 6000 \
-            --nvdMaxRetryCount 20 \
+            --noupdate \
             --enableExperimental \
             --log /report/dependency-check.log
-
-      - name: Save ODC database cache
-        if: always() && steps.odc-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4 # à épingler sur un SHA comme les autres actions
-        with:
-          path: odc-data
-          key: odc-data-${{ steps.date.outputs.date }}
 
       - name: Upload OWASP reports
         if: always()
@@ -191,7 +208,7 @@ jobs:
           retention-days: 30
 
   build:
-    needs: test
+    needs: [test, dependency_check]
     runs-on: ubuntu-latest
 
     steps:
