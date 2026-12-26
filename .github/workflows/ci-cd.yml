@@ -285,6 +285,63 @@ jobs:
             -Dsonar.qualitygate.wait=true
             -Dsonar.qualitygate.timeout=300
 
+
+      - name: Display Quality Gate details
+        if: always() && github.event_name == 'pull_request'
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+
+          echo "Retrieving SonarCloud Quality Gate details"
+
+          if [ -z "$SONAR_TOKEN" ]; then
+            echo "SONAR_TOKEN is unavailable"
+            exit 1
+          fi
+
+          curl --fail-with-body --silent --show-error \
+            --header "Authorization: Bearer $SONAR_TOKEN" \
+            --get \
+            --data-urlencode "projectKey=LizaHamm_cloudguard-backend" \
+            --data-urlencode "pullRequest=$PR_NUMBER" \
+            "https://sonarcloud.io/api/qualitygates/project_status" \
+            -o "$RUNNER_TEMP/sonar-quality-gate.json"
+
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          path = Path(os.environ["RUNNER_TEMP"]) / "sonar-quality-gate.json"
+          data = json.loads(path.read_text(encoding="utf-8"))
+          gate = data["projectStatus"]
+
+          print("QUALITY GATE:", gate["status"])
+          print("-" * 75)
+
+          for condition in gate.get("conditions", []):
+              status = condition.get("status", "")
+              metric = condition.get("metricKey", "")
+              actual = condition.get("actualValue", "")
+              threshold = condition.get("errorThreshold", "")
+
+              print(
+                  f"{status:10} | "
+                  f"{metric:35} | "
+                  f"Actual: {actual:8} | "
+                  f"Threshold: {threshold}"
+              )
+
+          print("-" * 75)
+          print("FAILED CONDITIONS:")
+
+          for condition in gate.get("conditions", []):
+              if condition.get("status") == "ERROR":
+                  print(json.dumps(condition, indent=2))
+          PY
+
   build:
     needs: [test, dependency_check, sonarqube]
     runs-on: ubuntu-latest
