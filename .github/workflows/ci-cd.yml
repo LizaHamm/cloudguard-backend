@@ -68,10 +68,10 @@ jobs:
           python -m pip check
 
       - name: Unit and contract tests
-        run: python -m unittest tests.test_unit tests.test_contract -v
+        run: python -m coverage run --parallel-mode -m unittest tests.test_unit tests.test_contract -v
 
       - name: ML authentication tests
-        run: python -m pytest tests/test_ml_auth.py -v --tb=short
+        run: python -m coverage run --parallel-mode -m pytest tests/test_ml_auth.py -v --tb=short
 
       - name: Initialize test database
         run: |
@@ -109,7 +109,7 @@ jobs:
           done
 
           # Initialisation des comptes et incidents de demonstration.
-          DATABASE_URL="$ML_TEST_DATABASE_URL" python -m database.seed
+          DATABASE_URL="$ML_TEST_DATABASE_URL" python -m coverage run --parallel-mode -m database.seed
 
       - name: Apply ML database migrations
         run: |
@@ -127,11 +127,11 @@ jobs:
       - name: ML concurrency test
         run: |
           test -n "$ML_TEST_DATABASE_URL"
-          python -m pytest tests/test_ml_concurrency.py -v -s --tb=short
+          python -m coverage run --parallel-mode -m pytest tests/test_ml_concurrency.py -v -s --tb=short
 
       - name: Integration tests
         run: |
-          python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 > api.log 2>&1 &
+          python -m coverage run --parallel-mode -m uvicorn app.main:app --host 127.0.0.1 --port 8000 > api.log 2>&1 &
           PID=$!
           trap 'kill "$PID" 2>/dev/null || true' EXIT
 
@@ -142,7 +142,26 @@ jobs:
 
           curl -fsS http://127.0.0.1:8000/health
 
-          RUN_INTEGRATION=1 python -m unittest tests.test_api -v
+          RUN_INTEGRATION=1 python -m coverage run --parallel-mode -m unittest tests.test_api -v
+
+          kill -TERM "$PID"
+          wait "$PID" || true
+          trap - EXIT
+
+      - name: Generate coverage report
+        run: |
+          python -m coverage combine
+          python -m coverage report
+          python -m coverage xml -o coverage.xml
+          test -s coverage.xml
+
+      - name: Upload Python coverage
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: python-coverage
+          path: coverage.xml
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Cleanup test database
         if: always()
@@ -151,68 +170,83 @@ jobs:
   dependency_check:
     name: OWASP Dependency-Check
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
 
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
-      - name: Prepare locked dependencies for scan
+      - name: Prepare report directory
         run: |
-          mkdir -p odc-input odc-reports odc-data
-          cp requirements.lock odc-input/requirements.txt
-          # l'utilisateur du conteneur n'est pas celui du runner
-          chmod -R a+rwX odc-reports odc-data
+          umask 077
+          mkdir -p odc-reports
+          test -s requirements.lock
 
-      - name: Verify NVD API key
-        env:
-          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+      - name: Download OWASP image with preloaded database
         run: |
-          if [ -n "$NVD_API_KEY" ]; then
-            echo "NVD_API_KEY is configured"
-          else
-            echo "NVD_API_KEY is missing"
+          ODC_TAG="registry.gitlab.com/gitlab-ci-utils/docker-dependency-check:latest"
+
+          docker pull "$ODC_TAG"
+          docker image inspect "$ODC_TAG" \
+            --format 'Created={{.Created}} Digests={{json .RepoDigests}}'
+
+          ODC_IMAGE=$(docker image inspect "$ODC_TAG" \
+            --format '{{index .RepoDigests 0}}')
+          test -n "$ODC_IMAGE"
+          echo "ODC_IMAGE=$ODC_IMAGE" >> "$GITHUB_ENV"
+
+      - name: Run OWASP Dependency-Check
+        run: |
+          CID=$(docker create \
+            --entrypoint /bin/sh \
+            "$ODC_IMAGE" \
+            -c 'mkdir -p /tmp/odc-reports &&
+              /usr/share/dependency-check/bin/dependency-check.sh \
+              --project "CloudGuard Backend" \
+              --scan /tmp/requirements.txt \
+              --format ALL \
+              --out /tmp/odc-reports \
+              --noupdate \
+              --enableExperimental \
+              --failOnCVSS 7 \
+              --log /tmp/odc-reports/dependency-check.log')
+
+          trap 'docker rm -f "$CID" >/dev/null 2>&1 || true' EXIT
+
+          docker cp requirements.lock "$CID:/tmp/requirements.txt"
+
+          START_EXIT=0
+          docker start -a "$CID" || START_EXIT=$?
+
+          STATE=$(docker inspect --format '{{.State.Status}}' "$CID")
+          SCAN_EXIT=$(docker inspect --format '{{.State.ExitCode}}' "$CID")
+
+          if [ "$STATE" != "exited" ]; then
+            echo "OWASP container did not complete successfully"
             exit 1
           fi
 
-      - name: Get date
-        id: date
-        run: echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+          docker cp "$CID:/tmp/odc-reports/." odc-reports/
 
-      - name: Restore ODC database cache
-        id: odc-cache
-        uses: actions/cache/restore@v4 # à épingler sur un SHA comme les autres actions
-        with:
-          path: odc-data
-          key: odc-data-${{ steps.date.outputs.date }}
-          restore-keys: |
-            odc-data-
+          test -s odc-reports/dependency-check-report.html
+          test -s odc-reports/dependency-check-report.json
 
-      - name: Run OWASP Dependency-Check
-        env:
-          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
-        run: |
-          docker run --rm \
-            -v "$GITHUB_WORKSPACE/odc-input:/src:ro" \
-            -v "$GITHUB_WORKSPACE/odc-reports:/report" \
-            -v "$GITHUB_WORKSPACE/odc-data:/usr/share/dependency-check/data" \
-            owasp/dependency-check:13.1.0 \
-            --project "CloudGuard Backend" \
-            --scan /src \
-            --format ALL \
-            --out /report \
-            --data /usr/share/dependency-check/data \
-            --nvdApiKey "$NVD_API_KEY" \
-            --nvdApiDelay 6000 \
-            --nvdMaxRetryCount 20 \
-            --enableExperimental \
-            --log /report/dependency-check.log
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
 
-      - name: Save ODC database cache
-        if: always() && steps.odc-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4 # à épingler sur un SHA comme les autres actions
-        with:
-          path: odc-data
-          key: odc-data-${{ steps.date.outputs.date }}
+          report = json.loads(Path("odc-reports/dependency-check-report.json").read_text(encoding="utf-8"))
+          dependencies = report.get("dependencies", [])
+          print(f"Dependencies analyzed: {len(dependencies)}")
+          for source in report.get("scanInfo", {}).get("dataSource", []):
+              print(source.get("name", ""), source.get("timestamp", ""))
+          if not dependencies:
+              raise SystemExit("Empty dependency inventory: scan cannot be validated")
+          PY
+
+          if [ "$SCAN_EXIT" -ne 0 ]; then
+            exit "$SCAN_EXIT"
+          fi
+          exit "$START_EXIT"
 
       - name: Upload OWASP reports
         if: always()
@@ -223,8 +257,36 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-  build:
+  sonarqube:
     needs: test
+    name: SonarQube Quality Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download Python coverage
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: python-coverage
+          path: .
+
+      - name: SonarQube Scan
+        uses: SonarSource/sonarqube-scan-action@fd88b7d7ccbaefd23d8f36f73b59db7a3d246602 # v6
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        with:
+          args: >
+            -Dsonar.qualitygate.wait=true
+            -Dsonar.qualitygate.timeout=300
+
+  build:
+    needs: [test, dependency_check, sonarqube]
     runs-on: ubuntu-latest
 
     steps:

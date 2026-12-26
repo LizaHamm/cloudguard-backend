@@ -5,6 +5,7 @@ from getpass import getpass
 from dotenv import load_dotenv
 from app.db import connect, actor
 from app.security import hash_password
+from database.seed_history import ajouter_un_mois
 load_dotenv()
 ACCOUNTS = [
     ("Administratrice démo","admin@cloudguard.test","ADMIN","DEMO_ADMIN_PASSWORD"),
@@ -36,6 +37,8 @@ def main():
                     conn.execute("UPDATE incident SET status='IN_PROGRESS' WHERE id=%s",(row["id"],))
                     if j%3==2:
                         conn.execute("UPDATE incident SET status='RESOLVED' WHERE id=%s",(row["id"],))
+        if os.getenv("APP_PHASE", "2")=="2":
+            ajouter_un_mois(conn)
         print("Comptes et données synthétiques disponibles. Aucun mot de passe affiché.")
 if __name__=="__main__":
     main()
