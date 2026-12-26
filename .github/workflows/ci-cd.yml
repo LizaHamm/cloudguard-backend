@@ -1,3 +1,4 @@
+
 name: CloudGuard Backend CI-CD
 
 on:
@@ -30,7 +31,7 @@ jobs:
       - name: Generate temporary test credentials
         shell: bash
         run: |
-          for var in POSTGRES_PASSWORD DB_OWNER_PASSWORD DB_APP_PASSWORD JWT_SECRET DEMO_ADMIN_PASSWORD DEMO_TECH_PASSWORD DEMO_SUP_PASSWORD; do
+          for var in POSTGRES_PASSWORD DB_OWNER_PASSWORD DB_APP_PASSWORD DB_ML_PASSWORD JWT_SECRET DEMO_ADMIN_PASSWORD DEMO_TECH_PASSWORD DEMO_SUP_PASSWORD; do
             value="Aa1$(openssl rand -hex 32)"
             echo "::add-mask::$value"
             echo "$var=$value" >> "$GITHUB_ENV"
@@ -38,7 +39,8 @@ jobs:
 
       - name: Configure test database URLs
         run: |
-          echo "DATABASE_URL=postgresql://cloudguard_app:${DB_APP_PASSWORD}@127.0.0.1:5432/cloudguard" >> "$GITHUB_ENV"
+          echo "DATABASE_URL=postgresql://cloudguard_app:${DB_APP_PASSWORD}@127.0.0.1:5432/cloudguard_ci" >> "$GITHUB_ENV"
+          echo "ML_TEST_DATABASE_URL=postgresql://cloudguard_owner:${DB_OWNER_PASSWORD}@127.0.0.1:5432/cloudguard_ci" >> "$GITHUB_ENV"
 
       - name: Start temporary PostgreSQL
         run: |
@@ -62,10 +64,14 @@ jobs:
 
       - name: Install dependencies
         run: |
-          python -m pip install --only-binary=:all: --require-hashes -r requirements.lock
+          python -m pip install --only-binary=:all: --require-hashes -r requirements.lock -r requirements-test.lock
+          python -m pip check
 
       - name: Unit and contract tests
         run: python -m unittest tests.test_unit tests.test_contract -v
+
+      - name: ML authentication tests
+        run: python -m pytest tests/test_ml_auth.py -v --tb=short
 
       - name: Initialize test database
         run: |
@@ -77,24 +83,51 @@ jobs:
             -d postgres \
             -v ON_ERROR_STOP=1 \
             -v owner_password="$DB_OWNER_PASSWORD" \
-            -v app_password="$DB_APP_PASSWORD" <<'SQL'
-          CREATE ROLE cloudguard_owner LOGIN PASSWORD :'owner_password';
-          CREATE ROLE cloudguard_app LOGIN PASSWORD :'app_password';
-          CREATE DATABASE cloudguard OWNER cloudguard_owner;
-          REVOKE CONNECT ON DATABASE cloudguard FROM PUBLIC;
-          GRANT CONNECT ON DATABASE cloudguard TO cloudguard_owner, cloudguard_app;
+            -v app_password="$DB_APP_PASSWORD" \
+            -v ml_password="$DB_ML_PASSWORD" <<'SQL'
+          CREATE ROLE cloudguard_owner LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD :'owner_password';
+          CREATE ROLE cloudguard_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD :'app_password';
+          CREATE ROLE cloudguard_ml LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD :'ml_password';
+
+          -- Autorisation reservee a la base temporaire de CI.
+          GRANT cloudguard_ml TO cloudguard_owner WITH INHERIT FALSE, SET TRUE;
+
+          CREATE DATABASE cloudguard_ci OWNER cloudguard_owner;
+          REVOKE CONNECT ON DATABASE cloudguard_ci FROM PUBLIC;
+          GRANT CONNECT ON DATABASE cloudguard_ci TO cloudguard_owner, cloudguard_app, cloudguard_ml;
           SQL
 
           for file in database/0[1-5]_*.sql; do
+            echo "Applying migration: $file"
+
             PGPASSWORD="$DB_OWNER_PASSWORD" psql \
               -h 127.0.0.1 \
               -U cloudguard_owner \
-              -d cloudguard \
+              -d cloudguard_ci \
               -v ON_ERROR_STOP=1 \
               -f "$file"
           done
 
-          DATABASE_URL="postgresql://cloudguard_owner:${DB_OWNER_PASSWORD}@127.0.0.1:5432/cloudguard" python -m database.seed
+          # Initialisation des comptes et incidents de demonstration.
+          DATABASE_URL="$ML_TEST_DATABASE_URL" python -m database.seed
+
+      - name: Apply ML database migrations
+        run: |
+          for file in database/0[89]_*.sql database/1[0-6]_*.sql; do
+            echo "Applying ML migration: $file"
+
+            PGPASSWORD="$DB_OWNER_PASSWORD" psql \
+              -h 127.0.0.1 \
+              -U cloudguard_owner \
+              -d cloudguard_ci \
+              -v ON_ERROR_STOP=1 \
+              -f "$file"
+          done
+
+      - name: ML concurrency test
+        run: |
+          test -n "$ML_TEST_DATABASE_URL"
+          python -m pytest tests/test_ml_concurrency.py -v -s --tb=short
 
       - name: Integration tests
         run: |
