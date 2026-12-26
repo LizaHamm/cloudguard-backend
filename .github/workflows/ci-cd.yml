@@ -1,4 +1,3 @@
-
 name: CloudGuard Backend CI-CD
 
 on:
@@ -119,84 +118,83 @@ jobs:
   dependency_check:
     name: OWASP Dependency-Check
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
 
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
-      - name: Prepare locked dependencies for scan
+      - name: Prepare report directory
         run: |
           umask 077
-          mkdir -p odc-input odc-reports odc-data
-          cp requirements.lock odc-input/requirements.txt
+          mkdir -p odc-reports
+          test -s requirements.lock
 
-      - name: Verify NVD API key
-        env:
-          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+      - name: Download OWASP image with preloaded database
         run: |
-          if [ -n "$NVD_API_KEY" ]; then
-            echo "NVD_API_KEY is configured"
-          else
-            echo "NVD_API_KEY is missing"
-            exit 1
-          fi
+          ODC_TAG="registry.gitlab.com/gitlab-ci-utils/docker-dependency-check:latest"
 
-      - name: Get date
-        id: date
-        run: echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+          docker pull "$ODC_TAG"
+          docker image inspect "$ODC_TAG" \
+            --format 'Created={{.Created}} Digests={{json .RepoDigests}}'
 
-      - name: Restore ODC database cache
-        id: odc-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: odc-data
-          key: odc-13.1.0-${{ runner.os }}-${{ steps.date.outputs.date }}
-          restore-keys: |
-            odc-13.1.0-${{ runner.os }}-
-
-      - name: Secure OWASP directory permissions
-        run: |
-          sudo chown -R "$(id -u):$(id -g)" odc-input odc-reports odc-data
-          chmod -R u+rwX,go-rwx odc-input odc-reports odc-data
-
-      - name: Update OWASP vulnerability database
-        env:
-          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
-        run: |
-          docker run --rm \
-            --user "$(id -u):$(id -g)" \
-            -v "$GITHUB_WORKSPACE/odc-data:/usr/share/dependency-check/data" \
-            owasp/dependency-check:13.1.0 \
-            --updateonly \
-            --data /usr/share/dependency-check/data \
-            --nvdApiKey "$NVD_API_KEY" \
-            --nvdApiDelay 6000 \
-            --nvdMaxRetryCount 20
-
-      - name: Save ODC database cache
-        if: success() && steps.odc-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: odc-data
-          key: odc-13.1.0-${{ runner.os }}-${{ steps.date.outputs.date }}
+          ODC_IMAGE=$(docker image inspect "$ODC_TAG" \
+            --format '{{index .RepoDigests 0}}')
+          test -n "$ODC_IMAGE"
+          echo "ODC_IMAGE=$ODC_IMAGE" >> "$GITHUB_ENV"
 
       - name: Run OWASP Dependency-Check
         run: |
-          docker run --rm \
-            --user "$(id -u):$(id -g)" \
-            -v "$GITHUB_WORKSPACE/odc-input:/src:ro" \
-            -v "$GITHUB_WORKSPACE/odc-reports:/report" \
-            -v "$GITHUB_WORKSPACE/odc-data:/usr/share/dependency-check/data" \
-            owasp/dependency-check:13.1.0 \
-            --project "CloudGuard Backend" \
-            --scan /src \
-            --format ALL \
-            --failOnCVSS 7 \
-            --out /report \
-            --data /usr/share/dependency-check/data \
-            --noupdate \
-            --enableExperimental \
-            --log /report/dependency-check.log
+          CID=$(docker create \
+            --entrypoint /bin/sh \
+            "$ODC_IMAGE" \
+            -c 'mkdir -p /tmp/odc-reports &&
+              /usr/share/dependency-check/bin/dependency-check.sh \
+              --project "CloudGuard Backend" \
+              --scan /tmp/requirements.txt \
+              --format ALL \
+              --out /tmp/odc-reports \
+              --noupdate \
+              --enableExperimental \
+              --failOnCVSS 7 \
+              --log /tmp/odc-reports/dependency-check.log')
+
+          trap 'docker rm -f "$CID" >/dev/null 2>&1 || true' EXIT
+
+          docker cp requirements.lock "$CID:/tmp/requirements.txt"
+
+          START_EXIT=0
+          docker start -a "$CID" || START_EXIT=$?
+
+          STATE=$(docker inspect --format '{{.State.Status}}' "$CID")
+          SCAN_EXIT=$(docker inspect --format '{{.State.ExitCode}}' "$CID")
+
+          if [ "$STATE" != "exited" ]; then
+            echo "OWASP container did not complete successfully"
+            exit 1
+          fi
+
+          docker cp "$CID:/tmp/odc-reports/." odc-reports/
+
+          test -s odc-reports/dependency-check-report.html
+          test -s odc-reports/dependency-check-report.json
+
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          report = json.loads(Path("odc-reports/dependency-check-report.json").read_text(encoding="utf-8"))
+          dependencies = report.get("dependencies", [])
+          print(f"Dependencies analyzed: {len(dependencies)}")
+          for source in report.get("scanInfo", {}).get("dataSource", []):
+              print(source.get("name", ""), source.get("timestamp", ""))
+          if not dependencies:
+              raise SystemExit("Empty dependency inventory: scan cannot be validated")
+          PY
+
+          if [ "$SCAN_EXIT" -ne 0 ]; then
+            exit "$SCAN_EXIT"
+          fi
+          exit "$START_EXIT"
 
       - name: Upload OWASP reports
         if: always()
