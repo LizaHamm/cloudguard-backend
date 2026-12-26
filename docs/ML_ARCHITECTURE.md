@@ -170,11 +170,10 @@ Les incidents existants conservent la source MANUAL.
 | 09_ml_indexes.sql | Indexation des nouvelles données |
 | 10_ml_views.sql | Statistiques des techniciens |
 | 11_ml_grants.sql | Permissions du rôle PostgreSQL ML |
-| 12_ml_ticket_functions.sql | Création sécurisée des incidents |
+| 12_ml_ticket_functions.sql | Identité applicative ML et permissions |
 | 13_ml_deduplication.sql | Unicité des analyses ML |
 | 14_ml_incident_correlation.sql | Corrélation des incidents |
-| 15_ml_correlated_ticket_function.sql | Gestion des tickets corrélés |
-| 16_ml_synthetic_guard.sql | Protection contre les tickets synthétiques |
+| 16_ml_synthetic_guard.sql | Fonction finale sécurisée : création, corrélation, affectation et protection contre les tickets synthétiques |
 
 Les migrations sont exécutées dans leur ordre numérique.
 
@@ -546,3 +545,53 @@ traçable et non redondante des incidents automatiques.
 
 La prochaine phase sera consacrée à la collecte des logs,
 à la préparation des données et au développement des modèles ML.
+
+## 18. Validation finale CI/CD et SonarCloud
+
+### Consolidation des migrations ML
+
+Les versions intermédiaires de la fonction
+`public.create_ml_incident` ont été consolidées avant
+leur déploiement sur la base partagée.
+
+- Migration 12 : identité applicative ML et permissions.
+- Migration 15 : supprimée car devenue redondante.
+- Migration 16 : définition unique de la fonction finale.
+
+Toutes les protections fonctionnelles et de sécurité
+sont conservées.
+
+### Résultats de la validation
+
+| Indicateur | Avant correction | Après correction |
+|---|---:|---:|
+| Duplication du nouveau code | 26,3 % | 0,0 % |
+| Couverture du nouveau code | 100 % | 100 % |
+| Quality Gate | FAILED | PASSED |
+
+Résultats complémentaires :
+
+- Aucun nouveau problème détecté par SonarCloud.
+- Aucun Security Hotspot.
+- Cinq contrôles GitHub réussis.
+- Aucun conflit avec la branche main.
+- Deux étapes ignorées conformément au workflow des PR.
+- Pipeline CI/CD numéro 37 réussi en 2 min 05 s.
+- Pull Request numéro 15.
+- Commit de refactorisation : 68632a6.
+
+Les seuils du Quality Gate et les contrôles de sécurité
+n'ont pas été désactivés ni assouplis.
+
+La couverture de 100 % concerne uniquement le nouveau
+code mesuré par SonarCloud, et non l'ensemble du backend.
+
+### État du déploiement
+
+La validation CI/CD est terminée.
+
+L'application des migrations sur la base PostgreSQL
+partagée et le déploiement restent à coordonner avec
+l'équipe avant la fusion dans main.
+
+Les modèles de Machine Learning restent à développer.
