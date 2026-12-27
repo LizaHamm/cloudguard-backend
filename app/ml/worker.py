@@ -10,6 +10,7 @@ from app.ml.collector import insert_log
 from app.ml.features import build_features
 from app.ml.inference_pipeline import InferencePipeline
 from app.ml.correlation import correlation_for_log
+from app.ml.ticket_pilot import ticket_creation_allowed
 from app.ml.technician_repository import recommend_for_service
 from app.ml.prediction_repository import (
     persist_prediction,
@@ -114,6 +115,7 @@ class MLWorker:
         records,
         *,
         create_tickets=False,
+        pilot_tickets=False,
     ):
 
         result = WorkerResult()
@@ -286,11 +288,14 @@ class MLWorker:
                 result.manual_reviews += 1
                 continue
 
-            allowed = (
-                create_tickets
-                and self.pipeline.automatic_ticket_creation_enabled
-                and not synthetic
-                and inserted
+            allowed = ticket_creation_allowed(
+                create_tickets=create_tickets,
+                production_enabled=self.pipeline.automatic_ticket_creation_enabled,
+                pilot_tickets=pilot_tickets,
+                synthetic=synthetic,
+                inserted=inserted,
+                technician_id=technician_id,
+                linked_incidents=result.linked_incidents,
             )
 
             if not allowed:

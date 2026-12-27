@@ -21,6 +21,7 @@ from app.ml.kubernetes_collector import (
 )
 from app.ml.service_repository import resolve_targets
 from app.ml.worker import MLWorker
+from app.ml.ticket_pilot import ticket_options
 from app.ml.safe_paths import CONFIG_ROOT, approved_file
 
 
@@ -96,13 +97,14 @@ def execute_window(
             "Autocommit must be disabled"
         )
 
+    options = ticket_options()
     report = {
         "pipeline_version": pipeline_version,
         "window_start": window_start.isoformat(),
         "window_end": window_end.isoformat(),
         "is_synthetic": is_synthetic,
         "dry_run": dry_run,
-        "automatic_ticket_creation": False,
+        "automatic_ticket_creation": options["create_tickets"],
         "database_committed": False,
     }
 
@@ -146,7 +148,7 @@ def execute_window(
                 result = worker.process(
                     connection,
                     records,
-                    create_tickets=False,
+                    **options,
                 )
 
                 rejected = collection["rejected_logs"]
