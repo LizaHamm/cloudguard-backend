@@ -1,6 +1,7 @@
 
-"""Collecte et stockage des logs CloudGuard."""
+"""Collecte et stockage securise des logs CloudGuard."""
 
+import math
 from dataclasses import dataclass
 
 from app.ml.parser import parse_log
@@ -45,11 +46,93 @@ class CollectionResult:
     rejected: int = 0
 
 
+def sanitize_message(log):
+    """Construit un resume sans contenu brut sensible."""
+
+    parts = ["CloudGuard technical log"]
+
+    severity = log.get("severity")
+
+    if severity in {
+        "DEBUG", "INFO", "WARNING",
+        "ERROR", "CRITICAL", "UNKNOWN",
+    }:
+        parts.append(f"severity={severity}")
+
+    method = log.get("http_method")
+
+    if method in {
+        "GET", "POST", "PUT", "PATCH",
+        "DELETE", "HEAD", "OPTIONS",
+    }:
+        parts.append(f"method={method}")
+
+    status = log.get("http_status")
+
+    if type(status) is int and 100 <= status <= 599:
+        parts.append(f"http_status={status}")
+
+    latency = log.get("response_time_ms")
+
+    if (
+        type(latency) in (int, float)
+        and math.isfinite(latency)
+        and latency >= 0
+    ):
+        parts.append(f"response_time_ms={latency:.2f}")
+
+    if log.get("is_healthcheck") is True:
+        parts.append("healthcheck=true")
+
+    if log.get("source") == "POSTGRESQL":
+
+        message = str(log.get("message", "")).lower()
+
+        categories = (
+            (
+                "connection_saturation",
+                (
+                    "too many connections",
+                    "pool exhausted",
+                    "remaining connection slots",
+                ),
+            ),
+            (
+                "database_unavailable",
+                (
+                    "database system is shutting down",
+                    "database system is starting up",
+                    "connection refused",
+                    "database unavailable",
+                ),
+            ),
+            (
+                "deadlock",
+                ("deadlock detected",),
+            ),
+            (
+                "timeout",
+                ("timeout", "timed out"),
+            ),
+        )
+
+        for category, patterns in categories:
+            if any(pattern in message for pattern in patterns):
+                parts.append(f"category={category}")
+                break
+
+    return " | ".join(parts)
+
+
 def insert_log(connection, log):
-    """Insere un log et retourne son identifiant."""
+    """Insere uniquement un message technique securise."""
+
+    safe_log = dict(log)
+
+    safe_log["message"] = sanitize_message(log)
 
     with connection.cursor() as cursor:
-        cursor.execute(INSERT_LOG_SQL, log)
+        cursor.execute(INSERT_LOG_SQL, safe_log)
         row = cursor.fetchone()
 
     return row[0] if row is not None else None
