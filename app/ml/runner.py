@@ -1,14 +1,13 @@
-
 import argparse
 import csv
 import json
 import os
 from dataclasses import asdict, is_dataclass
-from pathlib import Path
 
 import psycopg
 
 from app.ml.worker import MLWorker
+from app.ml.safe_paths import DATA_ROOT, approved_file
 
 
 def parse_boolean(value):
@@ -23,10 +22,14 @@ def parse_boolean(value):
     raise ValueError(f"Invalid boolean value: {value}")
 
 
-def load_records(input_path):
+def load_records(input_path, *, root=None):
     records = []
 
-    with Path(input_path).open(
+    path = approved_file(
+        input_path, root=DATA_ROOT if root is None else root, suffix=".csv"
+    )
+
+    with path.open(
         "r", encoding="utf-8-sig", newline=""
     ) as file:
         reader = csv.DictReader(file)

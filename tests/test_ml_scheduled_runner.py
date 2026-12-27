@@ -448,3 +448,12 @@ def test_explicit_window_timezone():
         parse_window_end(
             "2026-12-27T09:05:00"
         )
+
+
+# PR16 trusted configuration fixture
+import pytest as _pr16_pytest
+
+@_pr16_pytest.fixture(autouse=True)
+def _pr16_config_root(tmp_path, monkeypatch):
+    from app.ml import scheduled_runner
+    monkeypatch.setattr(scheduled_runner, "CONFIG_ROOT", tmp_path)

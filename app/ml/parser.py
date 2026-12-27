@@ -1,14 +1,9 @@
-
 """Parsing et normalisation des logs CloudGuard."""
 
 import hashlib
 import re
 from datetime import datetime, timezone
 
-
-TIMESTAMP_PATTERN = re.compile(
-    r"^(?P<timestamp>\d{4}-\d{2}-\d{2}T\S+)\s+(?P<body>.*)$"
-)
 
 HTTP_PATTERN = re.compile(
     r'"(?P<method>GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) '
@@ -102,19 +97,18 @@ def parse_log(
     if not raw_log:
         raise ValueError("Log vide")
 
-    timestamp_match = TIMESTAMP_PATTERN.match(raw_log)
-
-    if not timestamp_match:
+    # Split once: linear scan, no ambiguous regex backtracking.
+    parts = raw_log.split(maxsplit=1)
+    if len(parts) != 2 or len(parts[0]) < 11 or parts[0][10] != "T":
         raise ValueError("Timestamp ISO absent ou invalide")
 
-    logged_at = normalize_timestamp(
-        timestamp_match.group("timestamp")
-    )
-
-    message = timestamp_match.group("body").strip()
+    logged_at = normalize_timestamp(parts[0])
+    message = parts[1].strip()
 
     if not message:
         raise ValueError("Message vide")
+    if "\n" in message:
+        raise ValueError("Message multiligne invalide")
 
     http_match = HTTP_PATTERN.search(message)
 

@@ -1,11 +1,9 @@
-
 """Scheduled Kubernetes ML processing."""
 
 import argparse
 import json
 import os
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import psycopg
 
@@ -23,11 +21,15 @@ from app.ml.kubernetes_collector import (
 )
 from app.ml.service_repository import resolve_targets
 from app.ml.worker import MLWorker
+from app.ml.safe_paths import CONFIG_ROOT, approved_file
 
 
-def load_config(path):
+def load_config(path, *, root=None):
+    path = approved_file(
+        path, root=CONFIG_ROOT if root is None else root, suffix=".json"
+    )
     config = json.loads(
-        Path(path).read_text(encoding="utf-8-sig")
+        path.read_text(encoding="utf-8-sig")
     )
 
     namespace = config["namespace"]
@@ -212,7 +214,7 @@ def main():
         "--config",
         default=os.getenv(
             "ML_CONFIG_PATH",
-            "/app/config/targets.json",
+            str(CONFIG_ROOT / "targets.json"),
         ),
     )
 

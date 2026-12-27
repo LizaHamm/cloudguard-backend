@@ -1,4 +1,3 @@
-
 """Classification automatique des priorites CloudGuard."""
 
 import numpy as np
@@ -68,6 +67,7 @@ def build_models():
     return {
         "DummyClassifier": DummyClassifier(
             strategy="most_frequent",
+            random_state=RANDOM_STATE,
         ),
 
         "LogisticRegression": Pipeline([

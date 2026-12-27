@@ -1,12 +1,11 @@
-
 """Reusable CloudGuard ML inference pipeline."""
 
 import json
-from pathlib import Path
 
 import joblib
 import numpy as np
 
+from app.ml.safe_paths import MODEL_ROOT, model_directory, model_file
 from app.ml.features import FEATURE_COLUMNS
 from app.ml.anomaly_detector import anomaly_scores
 from app.ml.detection_policy import classify_scores
@@ -20,25 +19,28 @@ class InferencePipeline:
 
     def __init__(self, model_dir="models"):
 
-        model_dir = Path(model_dir)
+        model_directory(model_dir, root=MODEL_ROOT)
+
+        # Never construct an artifact path from user input.
+        model_dir = MODEL_ROOT
 
         self.detector = joblib.load(
-            model_dir / "isolation_forest.joblib"
+            model_file(model_dir, "isolation_forest.joblib")
         )
 
         self.classifier = joblib.load(
-            model_dir / "priority_classifier.joblib"
+            model_file(model_dir, "priority_classifier.joblib")
         )
 
         self.policy = json.loads(
             (
-                model_dir / "detection_policy_v2.json"
+                model_file(model_dir, "detection_policy_v2.json")
             ).read_text(encoding="utf-8")
         )
 
         self.metadata = json.loads(
             (
-                model_dir / "priority_metadata.json"
+                model_file(model_dir, "priority_metadata.json")
             ).read_text(encoding="utf-8")
         )
 

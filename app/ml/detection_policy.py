@@ -1,4 +1,3 @@
-
 """Politique de decision pour les scores d'anomalie."""
 
 import numpy as np
@@ -8,16 +7,18 @@ NORMAL = "NORMAL"
 SUSPECT = "SUSPECT"
 ANOMALY = "ANOMALY"
 
-
 def classify_scores(
     scores,
     suspicion_threshold,
     anomaly_threshold,
 ):
 
-    if not (
-        0 < suspicion_threshold
-        < anomaly_threshold <= 1
+    if (
+        not np.isfinite(suspicion_threshold)
+        or not np.isfinite(anomaly_threshold)
+        or suspicion_threshold <= 0
+        or suspicion_threshold >= anomaly_threshold
+        or anomaly_threshold > 1
     ):
         raise ValueError("Invalid detection thresholds")
 
@@ -29,7 +30,7 @@ def classify_scores(
     if not np.isfinite(scores).all():
         raise ValueError("Invalid anomaly scores")
 
-    if ((scores < 0) | (scores > 1)).any():
+    if scores.size and (float(scores.min()) < 0 or float(scores.max()) > 1):
         raise ValueError("Scores outside valid range")
 
     decisions = np.full(
