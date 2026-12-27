@@ -5,3 +5,7 @@ __pycache__/
 .pytest_cache/
 *.log
 *.dump
+
+# Generated ML datasets and model artifacts
+/data/ml/
+/models/
