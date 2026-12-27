@@ -10,6 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from .db import connect, actor
 from .schemas import Login, CreateIncident, UpdateIncident, Priority, Status
 from .security import issue_token, read_token, verify_password, secret
+from .ml.reporting import get_ml_dashboard
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 PHASE = int(os.getenv("APP_PHASE", "2"))
@@ -179,3 +180,132 @@ def stats(user=Depends(current_user)):
 frontend = os.getenv("FRONTEND_DIR", "").strip()
 if frontend:
     app.mount("/", StaticFiles(directory=frontend, html=True), name="frontend")
+
+
+# --------------------------------------------------
+# Machine Learning API
+# --------------------------------------------------
+
+@app.get("/api/ml/stats", dependencies=[Depends(tp2)])
+def ml_stats(user=Depends(current_user)):
+    check_role(user, {"ADMIN", "SUPERVISOR"})
+
+    with connect() as conn:
+        conn.execute(
+            "SET TRANSACTION ISOLATION LEVEL "
+            "REPEATABLE READ, READ ONLY"
+        )
+        return get_ml_dashboard(conn)
+
+
+@app.get("/api/ml/predictions", dependencies=[Depends(tp2)])
+def ml_predictions(
+    anomalies_only: bool = False,
+    priority: Priority | None = None,
+    is_synthetic: bool | None = None,
+    service_id: int | None = Query(None, gt=0),
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    user=Depends(current_user),
+):
+    check_role(user, {"ADMIN", "SUPERVISOR"})
+
+    filters = ["TRUE"]
+    params = []
+
+    if anomalies_only:
+        filters.append("is_anomaly = TRUE")
+
+    if priority is not None:
+        filters.append("predicted_priority = %s")
+        params.append(priority)
+
+    if is_synthetic is not None:
+        filters.append("is_synthetic = %s")
+        params.append(is_synthetic)
+
+    if service_id is not None:
+        filters.append("service_id = %s")
+        params.append(service_id)
+
+    sql = (
+        "SELECT * FROM public.v_ml_predictions_api "
+        "WHERE " + " AND ".join(filters)
+        + " ORDER BY predicted_at DESC, id DESC "
+        "LIMIT %s OFFSET %s"
+    )
+
+    with connect() as conn:
+        return conn.execute(
+            sql,
+            [*params, limit, offset],
+        ).fetchall()
+
+
+@app.get("/api/ml/incidents", dependencies=[Depends(tp2)])
+def ml_incidents(
+    priority: Priority | None = None,
+    status: Status | None = None,
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    user=Depends(current_user),
+):
+    clause, params = scope(user)
+
+    filters = [
+        clause,
+        "i.source = 'ML'",
+    ]
+
+    for value, column in [
+        (priority, "priority"),
+        (status, "status"),
+    ]:
+        if value is not None:
+            filters.append(f"i.{column} = %s")
+            params.append(value)
+
+    sql = (
+        SELECT
+        + " WHERE "
+        + " AND ".join(filters)
+        + " ORDER BY i.created_at DESC, i.id DESC "
+        "LIMIT %s OFFSET %s"
+    )
+
+    with connect() as conn:
+        return conn.execute(
+            sql,
+            [*params, limit, offset],
+        ).fetchall()
+
+
+@app.get("/api/ml/technicians", dependencies=[Depends(tp2)])
+def ml_technicians(
+    service_id: int | None = Query(None, gt=0),
+    user=Depends(current_user),
+):
+    check_role(user, {"ADMIN", "SUPERVISOR"})
+
+    with connect() as conn:
+
+        if service_id is not None:
+            return conn.execute(
+                """
+                SELECT *
+                FROM public.v_technician_service_stats
+                WHERE service_id = %s
+                ORDER BY technician_id
+                """,
+                (service_id,),
+            ).fetchall()
+
+        return conn.execute(
+            """
+            SELECT *
+            FROM public.v_technician_stats
+            ORDER BY technician_id
+            """
+        ).fetchall()
+
+
