@@ -1,3 +1,4 @@
+
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -32,8 +33,11 @@ def current_user(credentials: HTTPAuthorizationCredentials | None = Depends(bear
         raise HTTPException(401, "Session expirée ou invalide")
     with connect() as conn:
         user = conn.execute("SELECT id,name,email,role FROM app_user WHERE id=%s", (user_id,)).fetchone()
-    if not user:
-        raise HTTPException(401, "Compte inconnu")
+
+    # Seuls les comptes humains peuvent accéder à l'API.
+    if not user or user["role"] not in {"ADMIN", "TECHNICIAN", "SUPERVISOR"}:
+        raise HTTPException(401, "Compte inconnu ou non autorisé")
+
     return user
 
 def tp2():
@@ -74,8 +78,15 @@ def health():
 def login(body: Login):
     with connect() as conn:
         user = conn.execute("SELECT id,name,email,role,password_hash FROM app_user WHERE email=%s", (body.email.lower(),)).fetchone()
-    if not user or not verify_password(body.password, user["password_hash"]):
+
+    # Les identités techniques ML ne peuvent pas obtenir de JWT.
+    if (
+        not user
+        or user["role"] not in {"ADMIN", "TECHNICIAN", "SUPERVISOR"}
+        or not verify_password(body.password, user["password_hash"])
+    ):
         raise HTTPException(401, "Identifiants invalides")
+
     return {"access_token":issue_token(user["id"]), "token_type":"bearer", "user":{k:v for k,v in user.items() if k!="password_hash"}}
 
 @app.get("/api/auth/me")
